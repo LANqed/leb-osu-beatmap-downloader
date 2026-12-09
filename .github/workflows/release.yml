@@ -1,0 +1,105 @@
+name: Build & Release
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: Build Windows (amd64) & Publish Release
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: true
+
+      - name: Install Web UI dependencies
+        shell: pwsh
+        working-directory: web
+        run: bun install --frozen-lockfile
+
+      - name: Build Web UI and Go binary
+        shell: pwsh
+        run: .\build.ps1
+
+      - name: Run Go tests
+        shell: pwsh
+        run: go test -v ./...
+
+      - name: Package release assets
+        shell: pwsh
+        run: |
+          $stage = "release-stage"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "dist\laplace-chat-osu.exe" "$stage\laplace-chat-osu.exe"
+          Copy-Item ".env.example" "$stage\.env.example"
+          if (Test-Path "README.md") { Copy-Item "README.md" "$stage\README.md" }
+          Compress-Archive -Path "$stage\*" -DestinationPath "dist\laplace-chat-osu-windows-amd64.zip" -Force
+
+          $hashes = @(
+            (Get-FileHash "dist\laplace-chat-osu.exe" -Algorithm SHA256),
+            (Get-FileHash "dist\laplace-chat-osu-windows-amd64.zip" -Algorithm SHA256)
+          ) | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path -Leaf $_.Path)" }
+          $hashes | Set-Content -Path "dist\SHA256SUMS.txt" -Encoding UTF8
+
+      - name: Determine release tag
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $tag = "${{ github.ref_name }}"
+            $title = $tag
+            $isRolling = "false"
+            $body = ""
+          } else {
+            $tag = "latest"
+            $shortSha = "${{ github.sha }}".Substring(0, 7)
+            $commitSubject = (git log -1 --pretty=%s).Trim()
+            $title = "Latest Build ($shortSha)"
+            $isRolling = "true"
+            $body = ('Automated build from branch `{0}` (`{1}`): {2}' -f '${{ github.ref_name }}', $shortSha, $commitSubject)
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -f $tag "${{ github.sha }}"
+            git push -f origin $tag
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "title=$title" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "is_rolling=$isRolling" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "body=$body" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.title }}
+          body: ${{ steps.meta.outputs.body }}
+          generate_release_notes: ${{ steps.meta.outputs.is_rolling == 'false' }}
+          make_latest: true
+          files: |
+            dist/laplace-chat-osu.exe
+            dist/laplace-chat-osu-windows-amd64.zip
+            dist/SHA256SUMS.txt

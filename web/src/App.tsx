@@ -32,10 +32,15 @@ import {
   Tooltip,
   Typography,
 } from '@mui/material'
+import CheckCircleIcon from '@mui/icons-material/CheckCircle'
+import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline'
 import CloudDownloadIcon from '@mui/icons-material/CloudDownload'
+import ContentCopyIcon from '@mui/icons-material/ContentCopy'
 import DeleteSweepIcon from '@mui/icons-material/DeleteSweep'
+import DoneAllIcon from '@mui/icons-material/DoneAll'
 import FolderOpenIcon from '@mui/icons-material/FolderOpen'
 import LaunchIcon from '@mui/icons-material/Launch'
+import LiveTvIcon from '@mui/icons-material/LiveTv'
 import MusicNoteIcon from '@mui/icons-material/MusicNote'
 import RefreshIcon from '@mui/icons-material/Refresh'
 import SendIcon from '@mui/icons-material/Send'
@@ -170,6 +175,16 @@ export default function App() {
                   }
                 : prev,
             )
+          } else if (msg.type === 'tosu_status' && msg.tosuStatus) {
+            setState((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    tosuStatus: msg.tosuStatus!,
+                    playingRequestId: msg.playingRequestId ?? '',
+                  }
+                : prev,
+            )
           } else if (msg.type === 'request_upsert' && msg.request) {
             setState((prev) => {
               if (!prev) return prev
@@ -270,6 +285,42 @@ export default function App() {
     }
   }
 
+  const handleTogglePlayed = async (req: BeatmapRequestRecord) => {
+    try {
+      const nextPlayed = !req.played
+      const res = await fetch('/api/requests/played', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: req.id, played: nextPlayed }),
+      })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      showSnack(nextPlayed ? '已标记游玩并移出 OBS 排队' : '已重新加入 OBS 排队', 'info')
+    } catch (err) {
+      showSnack(`更新失败: ${err instanceof Error ? err.message : String(err)}`, 'error')
+    }
+  }
+
+  const handleClearQueue = async () => {
+    try {
+      const res = await fetch('/api/queue/clear', { method: 'POST' })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      showSnack('已清空当前 OBS 排队列表', 'info')
+    } catch (err) {
+      showSnack(`操作失败: ${err instanceof Error ? err.message : String(err)}`, 'error')
+    }
+  }
+
+  const overlayUrl = `${window.location.origin}/overlay`
+
+  const handleCopyOverlayUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(overlayUrl)
+      showSnack(`已复制 OBS 悬浮窗地址: ${overlayUrl}`, 'success')
+    } catch {
+      showSnack(`OBS 悬浮窗地址: ${overlayUrl}`, 'info')
+    }
+  }
+
   const handleOpenSettings = () => {
     if (!state) return
     setDraftConfig({ ...state.config })
@@ -302,6 +353,10 @@ export default function App() {
 
   const bridgeMeta = state ? BRIDGE_STATUS_META[state.bridgeStatus] : BRIDGE_STATUS_META.disconnected
   const osuChip = formatOsuChip(state?.osuStatus)
+  const queuedCount = useMemo(() => {
+    const list = state?.requests ?? []
+    return list.filter((r) => !r.played && r.status !== 'failed' && r.status !== 'cooldown').length
+  }, [state])
 
   return (
     <Box sx={{ minHeight: '100vh', bgcolor: 'background.default', pb: 6 }}>
@@ -326,12 +381,49 @@ export default function App() {
                 variant={osuChip.color === 'default' ? 'outlined' : 'filled'}
               />
             </Tooltip>
+            <Tooltip
+              title={
+                state?.tosuStatus?.connected
+                  ? state.tosuStatus.title
+                    ? `${state.tosuStatus.isPlaying ? '正在游玩: ' : '当前选曲: '}${state.tosuStatus.artist || ''} - ${state.tosuStatus.title}${state.tosuStatus.difficulty ? ` [${state.tosuStatus.difficulty}]` : ''}`
+                    : 'tosu 已连接'
+                  : `未连接到 tosu (${state?.config.tosuUrl || '未配置'})`
+              }
+            >
+              <Chip
+                size="small"
+                color={state?.tosuStatus?.connected ? (state.tosuStatus.isPlaying ? 'secondary' : 'success') : 'default'}
+                variant={state?.tosuStatus?.connected ? 'filled' : 'outlined'}
+                label={
+                  state?.tosuStatus?.connected
+                    ? state.tosuStatus.isPlaying
+                      ? 'tosu 游玩中'
+                      : 'tosu 已连接'
+                    : 'tosu 未连接'
+                }
+                sx={
+                  !state?.tosuStatus?.connected
+                    ? { color: 'white', borderColor: 'rgba(255,255,255,0.6)' }
+                    : undefined
+                }
+              />
+            </Tooltip>
             <Chip
               size="small"
               color={bridgeMeta.color}
               label={bridgeMeta.label}
               sx={{ fontWeight: 500 }}
             />
+            <Tooltip title={`复制 OBS 悬浮窗地址 (${overlayUrl})`}>
+              <IconButton color="inherit" onClick={handleCopyOverlayUrl}>
+                <ContentCopyIcon />
+              </IconButton>
+            </Tooltip>
+            <Tooltip title="打开 OBS 悬浮窗预览">
+              <IconButton color="inherit" onClick={() => window.open('/overlay', '_blank', 'noopener')}>
+                <LiveTvIcon />
+              </IconButton>
+            </Tooltip>
             <Tooltip title="重连 Event Bridge">
               <IconButton color="inherit" onClick={handleReconnect}>
                 <RefreshIcon />
@@ -433,12 +525,27 @@ export default function App() {
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
               <CloudDownloadIcon color="primary" />
               <Typography variant="h6">实时弹幕点图记录</Typography>
+              <Chip
+                size="small"
+                color={queuedCount > 0 ? 'secondary' : 'default'}
+                label={`OBS 排队中: ${queuedCount}`}
+              />
             </Box>
             <Stack direction="row" spacing={1.5} alignItems="center">
               {state && (
                 <Typography variant="body2" color="text.secondary">
                   保存目录: {state.config.downloadDir}
                 </Typography>
+              )}
+              {queuedCount > 0 && (
+                <Button
+                  size="small"
+                  color="secondary"
+                  startIcon={<DoneAllIcon />}
+                  onClick={handleClearQueue}
+                >
+                  清空排队
+                </Button>
               )}
               {state && state.requests.length > 0 && (
                 <Button
@@ -478,8 +585,9 @@ export default function App() {
                 )}
                 {state?.requests.map((req: BeatmapRequestRecord) => {
                   const statusMeta = REQUEST_STATUS_META[req.status]
+                  const canQueue = req.status !== 'failed' && req.status !== 'cooldown'
                   return (
-                    <TableRow key={req.id} hover>
+                    <TableRow key={req.id} hover sx={req.played ? { opacity: 0.55 } : undefined}>
                       <TableCell sx={{ whiteSpace: 'nowrap' }}>
                         {new Date(req.timestamp).toLocaleTimeString()}
                       </TableCell>
@@ -513,11 +621,31 @@ export default function App() {
                       </TableCell>
                       <TableCell>{req.mirror || '-'}</TableCell>
                       <TableCell>
-                        <Tooltip title={req.error || ''}>
-                          <Chip size="small" color={statusMeta.color} label={statusMeta.label} />
-                        </Tooltip>
+                        <Stack direction="row" spacing={0.75} alignItems="center">
+                          <Tooltip title={req.error || ''}>
+                            <Chip size="small" color={statusMeta.color} label={statusMeta.label} />
+                          </Tooltip>
+                          {state?.playingRequestId === req.id && (
+                            <Chip size="small" color="secondary" label="正在游玩" />
+                          )}
+                        </Stack>
                       </TableCell>
-                      <TableCell align="right">
+                      <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                        {canQueue && (
+                          <Tooltip title={req.played ? '重新加入 OBS 排队列表' : '标记已玩（移出 OBS 排队列表）'}>
+                            <IconButton
+                              size="small"
+                              color={req.played ? 'success' : 'default'}
+                              onClick={() => handleTogglePlayed(req)}
+                            >
+                              {req.played ? (
+                                <CheckCircleIcon fontSize="small" />
+                              ) : (
+                                <CheckCircleOutlineIcon fontSize="small" />
+                              )}
+                            </IconButton>
+                          </Tooltip>
+                        )}
                         {req.filePath && (
                           <Tooltip title="直接导入到当前运行的 osu!（不使用系统默认打开）">
                             <IconButton
@@ -592,6 +720,14 @@ export default function App() {
                 value={draftConfig.osuSongsDir}
                 onChange={(e) => setDraftConfig({ ...draftConfig, osuSongsDir: e.target.value })}
                 helperText="当检测到 osu! 未运行且存在 Stable Songs 目录时，自动将 .osz 放入该目录"
+                fullWidth
+              />
+              <TextField
+                label="tosu JSON 接口地址 (TOSU_URL，留空关闭自动判定)"
+                placeholder="http://127.0.0.1:24050/json"
+                value={draftConfig.tosuUrl}
+                onChange={(e) => setDraftConfig({ ...draftConfig, tosuUrl: e.target.value })}
+                helperText="自动读取当前游玩铺面，游玩完成后自动移出 OBS 排队"
                 fullWidth
               />
               <Divider />

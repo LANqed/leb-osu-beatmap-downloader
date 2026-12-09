@@ -22,6 +22,22 @@
   - 在 Web UI 中修改设置会实时写入 `.env` 并立即生效（含热重连 Event Bridge）。
 - **点图历史持久化**：
   - 点图记录自动原子保存至 `./history.json`（默认保留最近 500 条），重启后自动恢复。
+- **OBS 网页悬浮窗（Browser Source）与 tosu 自动消队列**：
+  - 内置 `#39C5BB`（70% 不透明度）纯色网页悬浮窗 `http://127.0.0.1:9697/overlay`，实时显示当前未游玩的排队列表与点歌用户名。
+  - 自动读取 `tosu`（默认 `http://127.0.0.1:24050/json`）的当前游玩状态与铺面信息：当游玩队列中的铺面时自动置顶并标注 **`正在游玩`**；打完进入结算页（或游玩满 15 秒退出 / 切到下一张图）后自动标记为已玩并移出 OBS 排队，同时也支持在主控制台手动勾选或一键清空排队。
+
+## OBS 悬浮窗使用方式
+
+在 OBS 中添加 **浏览器（Browser Source）** 源：
+
+- **URL**：`http://127.0.0.1:9697/overlay`（也可在 Web UI 右上角一键复制/预览）
+- **推荐尺寸**：宽 `460`，高 `600`（背景默认透明，直接叠加在游戏画面上）
+- **可选 URL 参数**：
+  - `limit=8`（最多显示条数，超出部分显示“还有 N 首在队列中”）
+  - `title=点歌排队队列`（自定义标题栏文字）
+  - `hideEmpty=1`（队列为空时自动隐藏整个悬浮窗）
+
+示例：`http://127.0.0.1:9697/overlay?limit=6&hideEmpty=1`
 
 ## 快速开始
 
@@ -55,6 +71,7 @@
 | `NO_VIDEO` | `false` | 优先下载无背景视频（No-Video）版本 |
 | `COOLDOWN_MS` | `10000` | 同一个铺面集 ID 的冷却时间（毫秒） |
 | `LISTEN_SUPERCHAT` | `true` | 是否同时解析醒目留言（Super Chat）中的点图 |
+| `TOSU_URL` | `http://127.0.0.1:24050/json` | tosu JSON 接口地址，用于识别正在游玩的谱面并自动推进排队（留空关闭） |
 | `WEB_PORT` | `9697` | 本地 Web UI 监听端口 |
 | `OPEN_WEB_UI` | `true` | 启动时自动在浏览器中打开 Web UI |
 
@@ -94,6 +111,7 @@ go test -v ./...
 │   ├── downloader/           # Sayobot / Nerinyan / osu.direct 解析、下载与定向导入
 │   ├── osudetect/            # Windows osu! Stable/lazer 进程检测与 Songs 目录探测
 │   ├── parser/               # 弹幕铺面命令与链接解析
+│   ├── tosu/                 # tosu /json 轮询与排队自动推进状态机
 │   └── webui/                # HTTP/WebSocket API、历史记录持久化与 go:embed 前端产物
 ├── web/                      # React + TypeScript + MUI v5 (MD2) 前端源码
 ├── build.ps1                 # 一键构建脚本

@@ -17,6 +17,7 @@ import (
 	"laplace-chat-osu/internal/downloader"
 	"laplace-chat-osu/internal/osudetect"
 	"laplace-chat-osu/internal/parser"
+	"laplace-chat-osu/internal/tosu"
 	"laplace-chat-osu/internal/webui"
 )
 
@@ -279,6 +280,34 @@ func main() {
 				return
 			case <-ticker.C:
 				ui.SetOsuStatus(osudetect.Detect(coord.getConfig().OsuSongsDir))
+			}
+		}
+	}()
+
+	go func() {
+		tosuClient := tosu.NewClient()
+		tracker := tosu.NewQueueTracker()
+		ticker := time.NewTicker(1 * time.Second)
+		defer ticker.Stop()
+
+		poll := func() {
+			tosuURL := coord.getConfig().TosuURL
+			st := tosuClient.Fetch(ctx, tosuURL)
+			action := tracker.Update(time.Now(), st, ui.UnplayedQueueCandidates())
+			ui.SetTosuState(st, action.PlayingRequestID)
+			for _, id := range action.CompletedIDs {
+				log.Printf("[tosu] Automatically marked queued request %s as played", id)
+				ui.SetRequestPlayed(id, true)
+			}
+		}
+
+		poll()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				poll()
 			}
 		}
 	}()

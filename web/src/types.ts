@@ -9,6 +9,17 @@ export interface OsuStatusDTO {
   stableSongsDir?: string
 }
 
+export interface TosuStatusDTO {
+  connected: boolean
+  menuState: number
+  isPlaying: boolean
+  beatmapId?: number
+  beatmapsetId?: number
+  artist?: string
+  title?: string
+  difficulty?: string
+}
+
 export type RequestStatus =
   | 'queued'
   | 'resolving'
@@ -31,6 +42,7 @@ export interface BeatmapRequestRecord {
   mirror?: string
   filePath?: string
   status: RequestStatus
+  played?: boolean
   error?: string
 }
 
@@ -45,6 +57,7 @@ export interface AppConfigDTO {
   noVideo: boolean
   cooldownMs: number
   listenSuperchat: boolean
+  tosuUrl: string
   webPort: number
   openWebUi: boolean
 }
@@ -53,15 +66,19 @@ export interface AppStateDTO {
   bridgeStatus: BridgeStatus
   clientId?: string
   osuStatus: OsuStatusDTO
+  tosuStatus: TosuStatusDTO
+  playingRequestId?: string
   config: AppConfigDTO
   requests: BeatmapRequestRecord[]
 }
 
 export interface WsEnvelope {
-  type: 'state' | 'bridge_status' | 'osu_status' | 'request_upsert'
+  type: 'state' | 'bridge_status' | 'osu_status' | 'tosu_status' | 'request_upsert'
   state?: AppStateDTO
   bridgeStatus?: BridgeStatus
   clientId?: string
   osuStatus?: OsuStatusDTO
+  tosuStatus?: TosuStatusDTO
+  playingRequestId?: string
   request?: BeatmapRequestRecord
 }

@@ -18,6 +18,7 @@ import (
 	"laplace-chat-osu/internal/config"
 	"laplace-chat-osu/internal/downloader"
 	"laplace-chat-osu/internal/osudetect"
+	"laplace-chat-osu/internal/tosu"
 )
 
 //go:embed all:dist
@@ -48,24 +49,29 @@ type BeatmapRequestRecord struct {
 	Mirror       string        `json:"mirror,omitempty"`
 	FilePath     string        `json:"filePath,omitempty"`
 	Status       RequestStatus `json:"status"`
+	Played       bool          `json:"played,omitempty"`
 	Error        string        `json:"error,omitempty"`
 }
 
 type AppStateDTO struct {
-	BridgeStatus string                 `json:"bridgeStatus"`
-	ClientID     string                 `json:"clientId,omitempty"`
-	OsuStatus    osudetect.Status       `json:"osuStatus"`
-	Config       config.DTO             `json:"config"`
-	Requests     []BeatmapRequestRecord `json:"requests"`
+	BridgeStatus     string                 `json:"bridgeStatus"`
+	ClientID         string                 `json:"clientId,omitempty"`
+	OsuStatus        osudetect.Status       `json:"osuStatus"`
+	TosuStatus       tosu.State             `json:"tosuStatus"`
+	PlayingRequestID string                 `json:"playingRequestId,omitempty"`
+	Config           config.DTO             `json:"config"`
+	Requests         []BeatmapRequestRecord `json:"requests"`
 }
 
 type wsEnvelope struct {
-	Type         string                `json:"type"`
-	State        *AppStateDTO          `json:"state,omitempty"`
-	BridgeStatus string                `json:"bridgeStatus,omitempty"`
-	ClientID     string                `json:"clientId,omitempty"`
-	OsuStatus    *osudetect.Status     `json:"osuStatus,omitempty"`
-	Request      *BeatmapRequestRecord `json:"request,omitempty"`
+	Type             string                `json:"type"`
+	State            *AppStateDTO          `json:"state,omitempty"`
+	BridgeStatus     string                `json:"bridgeStatus,omitempty"`
+	ClientID         string                `json:"clientId,omitempty"`
+	OsuStatus        *osudetect.Status     `json:"osuStatus,omitempty"`
+	TosuStatus       *tosu.State           `json:"tosuStatus,omitempty"`
+	PlayingRequestID string                `json:"playingRequestId,omitempty"`
+	Request          *BeatmapRequestRecord `json:"request,omitempty"`
 }
 
 type Hooks struct {
@@ -77,13 +83,15 @@ type Hooks struct {
 const maxHistoryRecords = 500
 
 type Server struct {
-	mu           sync.RWMutex
-	bridgeStatus string
-	clientID     string
-	osuStatus    osudetect.Status
-	cfg          config.Config
-	requests     []BeatmapRequestRecord
-	hooks        Hooks
+	mu               sync.RWMutex
+	bridgeStatus     string
+	clientID         string
+	osuStatus        osudetect.Status
+	tosuStatus       tosu.State
+	playingRequestID string
+	cfg              config.Config
+	requests         []BeatmapRequestRecord
+	hooks            Hooks
 
 	historyMu sync.Mutex
 
@@ -180,6 +188,56 @@ func (s *Server) ClearHistory() {
 	s.broadcast(wsEnvelope{Type: "state", State: &snap})
 }
 
+func (s *Server) SetRequestPlayed(id string, played bool) bool {
+	s.mu.Lock()
+	idx := -1
+	for i := range s.requests {
+		if s.requests[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx == -1 {
+		s.mu.Unlock()
+		return false
+	}
+	s.requests[idx].Played = played
+	updated := s.requests[idx]
+	historyPath := s.cfg.HistoryFile
+	snapshot := make([]BeatmapRequestRecord, len(s.requests))
+	copy(snapshot, s.requests)
+	s.mu.Unlock()
+
+	s.saveHistorySnapshot(historyPath, snapshot)
+	s.broadcast(wsEnvelope{
+		Type:    "request_upsert",
+		Request: &updated,
+	})
+	return true
+}
+
+func (s *Server) MarkAllPlayed() {
+	s.mu.Lock()
+	changed := false
+	for i := range s.requests {
+		if !s.requests[i].Played && s.requests[i].Status != ReqFailed && s.requests[i].Status != ReqCooldown {
+			s.requests[i].Played = true
+			changed = true
+		}
+	}
+	historyPath := s.cfg.HistoryFile
+	snapshot := make([]BeatmapRequestRecord, len(s.requests))
+	copy(snapshot, s.requests)
+	s.mu.Unlock()
+
+	if !changed {
+		return
+	}
+	s.saveHistorySnapshot(historyPath, snapshot)
+	snap := s.snapshot()
+	s.broadcast(wsEnvelope{Type: "state", State: &snap})
+}
+
 func (s *Server) SetBridgeStatus(status, clientID string) {
 	s.mu.Lock()
 	s.bridgeStatus = status
@@ -210,11 +268,53 @@ func (s *Server) SetOsuStatus(status osudetect.Status) {
 	})
 }
 
+func (s *Server) SetTosuState(status tosu.State, playingReqID string) {
+	s.mu.Lock()
+	changed := s.tosuStatus != status || s.playingRequestID != playingReqID
+	s.tosuStatus = status
+	s.playingRequestID = playingReqID
+	s.mu.Unlock()
+	if !changed {
+		return
+	}
+	copyStatus := status
+	s.broadcast(wsEnvelope{
+		Type:             "tosu_status",
+		TosuStatus:       &copyStatus,
+		PlayingRequestID: playingReqID,
+	})
+}
+
+// UnplayedQueueCandidates returns active unplayed requests in FIFO order (oldest first).
+func (s *Server) UnplayedQueueCandidates() []tosu.QueueCandidate {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	candidates := make([]tosu.QueueCandidate, 0, len(s.requests))
+	for i := len(s.requests) - 1; i >= 0; i-- {
+		r := s.requests[i]
+		if r.Played || r.Status == ReqFailed || r.Status == ReqCooldown {
+			continue
+		}
+		candidates = append(candidates, tosu.QueueCandidate{
+			ID:           r.ID,
+			BeatmapsetID: r.BeatmapsetID,
+			BeatmapID:    r.BeatmapID,
+			Artist:       r.Artist,
+			Title:        r.Title,
+		})
+	}
+	return candidates
+}
+
 func (s *Server) UpsertRequest(rec BeatmapRequestRecord) {
 	s.mu.Lock()
 	found := false
 	for i := range s.requests {
 		if s.requests[i].ID == rec.ID {
+			if s.requests[i].Played {
+				rec.Played = true
+			}
 			s.requests[i] = rec
 			found = true
 			break
@@ -248,11 +348,13 @@ func (s *Server) snapshot() AppStateDTO {
 	copy(reqs, s.requests)
 
 	return AppStateDTO{
-		BridgeStatus: s.bridgeStatus,
-		ClientID:     s.clientID,
-		OsuStatus:    s.osuStatus,
-		Config:       s.cfg.ToDTO(),
-		Requests:     reqs,
+		BridgeStatus:     s.bridgeStatus,
+		ClientID:         s.clientID,
+		OsuStatus:        s.osuStatus,
+		TosuStatus:       s.tosuStatus,
+		PlayingRequestID: s.playingRequestID,
+		Config:           s.cfg.ToDTO(),
+		Requests:         reqs,
 	}
 }
 
@@ -273,10 +375,10 @@ func (s *Server) broadcast(env wsEnvelope) {
 	}
 }
 
-func (s *Server) Start(ctx context.Context, port int) error {
+func (s *Server) newMux() (*http.ServeMux, error) {
 	sub, err := fs.Sub(distFS, "dist")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	fileServer := http.FileServer(http.FS(sub))
 
@@ -287,8 +389,37 @@ func (s *Server) Start(ctx context.Context, port int) error {
 	mux.HandleFunc("/api/test-request", s.handleTestRequest)
 	mux.HandleFunc("/api/reconnect", s.handleReconnect)
 	mux.HandleFunc("/api/history/clear", s.handleClearHistory)
+	mux.HandleFunc("/api/requests/played", s.handleSetPlayed)
+	mux.HandleFunc("/api/queue/clear", s.handleClearQueue)
 	mux.HandleFunc("/api/ws", s.handleWS)
-	mux.Handle("/", fileServer)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		cleanPath := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(r.URL.Path)), "/")
+		if cleanPath == "" || cleanPath == "." {
+			fileServer.ServeHTTP(w, r)
+			return
+		}
+		if f, err := sub.Open(cleanPath); err == nil {
+			_ = f.Close()
+			fileServer.ServeHTTP(w, r)
+			return
+		}
+		// SPA fallback so routes like /overlay serve index.html
+		indexData, err := fs.ReadFile(sub, "index.html")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write(indexData)
+	})
+	return mux, nil
+}
+
+func (s *Server) Start(ctx context.Context, port int) error {
+	mux, err := s.newMux()
+	if err != nil {
+		return err
+	}
 
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	srv := &http.Server{
@@ -303,7 +434,7 @@ func (s *Server) Start(ctx context.Context, port int) error {
 		_ = srv.Shutdown(shutdownCtx)
 	}()
 
-	log.Printf("[webui] Listening on http://%s", addr)
+	log.Printf("[webui] Listening on http://%s (OBS overlay: http://%s/overlay)", addr, addr)
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		return err
 	}
@@ -431,6 +562,39 @@ func (s *Server) handleClearHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.ClearHistory()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleSetPlayed(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		ID     string `json:"id"`
+		Played bool   `json:"played"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if strings.TrimSpace(body.ID) == "" {
+		http.Error(w, "id is required", http.StatusBadRequest)
+		return
+	}
+	if !s.SetRequestPlayed(body.ID, body.Played) {
+		http.Error(w, "request not found", http.StatusNotFound)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleClearQueue(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	s.MarkAllPlayed()
 	w.WriteHeader(http.StatusNoContent)
 }
 

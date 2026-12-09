@@ -22,6 +22,7 @@ type Config struct {
 	NoVideo         bool
 	Cooldown        time.Duration
 	ListenSuperchat bool
+	TosuURL         string
 	WebPort         int
 	OpenWebUI       bool
 }
@@ -37,6 +38,7 @@ type DTO struct {
 	NoVideo         bool   `json:"noVideo"`
 	CooldownMs      int64  `json:"cooldownMs"`
 	ListenSuperchat bool   `json:"listenSuperchat"`
+	TosuURL         string `json:"tosuUrl"`
 	WebPort         int    `json:"webPort"`
 	OpenWebUI       bool   `json:"openWebUi"`
 }
@@ -53,6 +55,7 @@ func (c Config) ToDTO() DTO {
 		NoVideo:         c.NoVideo,
 		CooldownMs:      c.Cooldown.Milliseconds(),
 		ListenSuperchat: c.ListenSuperchat,
+		TosuURL:         c.TosuURL,
 		WebPort:         c.WebPort,
 		OpenWebUI:       c.OpenWebUI,
 	}
@@ -100,6 +103,7 @@ func FromDTO(d DTO, current Config) Config {
 		NoVideo:         d.NoVideo,
 		Cooldown:        time.Duration(cooldownMs) * time.Millisecond,
 		ListenSuperchat: d.ListenSuperchat,
+		TosuURL:         strings.TrimSpace(d.TosuURL),
 		WebPort:         webPort,
 		OpenWebUI:       d.OpenWebUI,
 	}
@@ -136,6 +140,13 @@ func Load() Config {
 		bridgeURL = "ws://localhost:9696"
 	}
 
+	tosuURL, tosuSet := os.LookupEnv("TOSU_URL")
+	if !tosuSet {
+		tosuURL = "http://127.0.0.1:24050/json"
+	} else {
+		tosuURL = strings.TrimSpace(tosuURL)
+	}
+
 	cooldownMs := parsePositiveInt64(os.Getenv("COOLDOWN_MS"), 10000)
 	webPort := int(parsePositiveInt64(os.Getenv("WEB_PORT"), 9697))
 	if webPort <= 0 || webPort > 65535 {
@@ -153,6 +164,7 @@ func Load() Config {
 		NoVideo:         parseBool(os.Getenv("NO_VIDEO"), false),
 		Cooldown:        time.Duration(cooldownMs) * time.Millisecond,
 		ListenSuperchat: parseBool(os.Getenv("LISTEN_SUPERCHAT"), true),
+		TosuURL:         tosuURL,
 		WebPort:         webPort,
 		OpenWebUI:       parseBool(os.Getenv("OPEN_WEB_UI"), true),
 	}
@@ -170,6 +182,7 @@ func SaveDotEnv(path string, c Config) error {
 		fmt.Sprintf("NO_VIDEO=%t", c.NoVideo),
 		fmt.Sprintf("COOLDOWN_MS=%d", c.Cooldown.Milliseconds()),
 		fmt.Sprintf("LISTEN_SUPERCHAT=%t", c.ListenSuperchat),
+		fmt.Sprintf("TOSU_URL=%s", c.TosuURL),
 		fmt.Sprintf("WEB_PORT=%d", c.WebPort),
 		fmt.Sprintf("OPEN_WEB_UI=%t", c.OpenWebUI),
 	}
